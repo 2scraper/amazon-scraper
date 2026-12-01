@@ -16,6 +16,13 @@ one, and when it does the release notes say so first.
 - Docker: the image installs `libatomic1` before Playwright. Recent Playwright releases' Node driver needs it to run `playwright install` at all, and the slim base image does not ship it, so the image build failed.
 - CI only: the canary now runs weekly (Mondays 06:23 UTC) and on a manual dispatch, with its optional secret `AMAZON_PROXY` passed on every run; the daily schedule is removed.
 
+### Fixed
+
+- **A browser that closes mid-run no longer crashes the run or throws away its rows.**
+  > Behaviour change: such a run now exits **6** (partial, the rows of earlier pages written, the page in flight named in `pages_failed`) or **5** (no row yet), with `stop_reason: browser_closed`, instead of **1** (crash).
+
+  Measured 2026-11-30 by killing the local Chromium during a page's readiness wait: Playwright's `TargetClosedError` escaped from `wait_for_function` and the run ended with a traceback. Selenium's page reads swallowed `InvalidSessionIdException`, so a page whose browser had died parsed to 0 rows: after earlier pages it read as the end of the listing and the run reported itself complete (exit 0), and with `--pages 1` the next unguarded call crashed it (exit 1). Both engines now record a closed browser as a failed page, through the same partial-run path as a navigation timeout. A page that is only navigating is still retried as before. The pyppeteer engine is unchanged.
+
 ## [0.2.0] — 2026-10-15
 
 > **Behaviour changes from the 2026-10-14 audit fixes:**

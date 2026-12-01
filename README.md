@@ -239,7 +239,7 @@ way, which is why it is what gets read.
 | 2 | Bad usage (including a credentialed `--cdp-endpoint` given to Selenium) |
 | 3 | Blocked before parsing: Amazon's image captcha, an unresolved throttle, or a sign-in wall |
 | 4 | Ran fine, found nothing |
-| 5 | The page was never fetched: a navigation timeout, a dead or unauthenticated proxy, a Scraper API error, or a URL Amazon says does not exist (HTTP 404, `stop_reason: not_found`). **Not** an empty result — nothing can be concluded about the catalogue |
+| 5 | The page was never fetched: a navigation timeout, a dead or unauthenticated proxy, the browser closing mid-run (`stop_reason: browser_closed`), a Scraper API error, or a URL Amazon says does not exist (HTTP 404, `stop_reason: not_found`). **Not** an empty result — nothing can be concluded about the catalogue |
 | 6 | Partial: some pages gathered, then the run stopped early |
 
 Exit 3 covers the sign-in wall as well as a captcha, because the family's

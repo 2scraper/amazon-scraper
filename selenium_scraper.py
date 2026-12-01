@@ -42,6 +42,7 @@ Requires: pip install -r requirements.txt -r requirements-selenium.txt
 """
 
 import argparse
+import functools
 import logging
 import sys
 import time
@@ -93,6 +94,9 @@ class PageOutcome:
     # Set when Amazon answered "this page does not exist" (HTTP 404/410 or its
     # own not-found page). Not a block: no exit, proxy or solve changes it.
     not_found: bool = False
+    # The browser went away while this page was being read. See
+    # playwright_scraper.PageOutcome.
+    browser_closed: bool = False
 
     @property
     def ok(self) -> bool:
@@ -280,6 +284,8 @@ def _driver(session):
         try:
             return len(driver.find_elements(By.CSS_SELECTOR, selector))
         except WebDriverException as e:
+            if page_flow.browser_gone(e):
+                raise  # not an empty page: the browser is gone
             logger.debug("count(%s) failed: %s", selector, e)
             return 0
 
@@ -308,6 +314,8 @@ def _driver(session):
         try:
             return driver.page_source
         except WebDriverException as e:
+            if page_flow.browser_gone(e):
+                raise  # not a page mid-navigation: the browser is gone
             # The AWS WAF challenge reloads the page from JavaScript, so a
             # snapshot can land on the document swap. None tells the caller to
             # skip a check rather than fail the run.
@@ -462,6 +470,30 @@ def handle_captcha_if_present(session, args, budget) -> bool:
     return True
 
 
+def _browser_closed_is_a_failed_page(fetch):
+    """Record a browser that went away as a failed page instead of a crash.
+
+    Mirrors playwright_scraper. Chrome dying under a live chromedriver raises
+    InvalidSessionIdException from every call. Before this the page reads
+    swallowed it, so the page parsed to 0 rows (an empty result, or the end
+    of the listing), or the next unguarded call crashed the run with exit 1.
+    """
+    @functools.wraps(fetch)
+    def guarded(session, args, pool, page_num: int, url: str) -> PageOutcome:
+        try:
+            return fetch(session, args, pool, page_num, url)
+        except WebDriverException as e:
+            if not page_flow.browser_gone(e):
+                raise
+            logger.error("The browser closed while reading page %d (%s) — "
+                         "stopping here; rows from earlier pages are kept.",
+                         page_num, type(e).__name__)
+            return PageOutcome(page_num=page_num, url=url, load_failed=True,
+                               browser_closed=True)
+    return guarded
+
+
+@_browser_closed_is_a_failed_page
 def _fetch_one_page(session, args, pool, page_num: int, url: str) -> PageOutcome:
     """Fetch and parse one page. Mirrors playwright_scraper._fetch_one_page.
 
@@ -490,6 +522,8 @@ def _fetch_one_page(session, args, pool, page_num: int, url: str) -> PageOutcome
                 load_failed = False
                 break
             except (TimeoutException, WebDriverException) as e:
+                if page_flow.browser_gone(e):
+                    raise  # no retry on this browser can help
                 text = str(e)
                 reason = page_flow.proxy_failure(e)
                 load_failed = True
@@ -713,7 +747,8 @@ def scrape(args) -> int:
         outcomes.append(first)
 
         if not first.ok:
-            stop_reason = ("page_load_timeout" if first.load_failed
+            stop_reason = ("browser_closed" if first.browser_closed
+                           else "page_load_timeout" if first.load_failed
                            else "needs_signin" if first.needs_signin
                            else "not_found" if first.not_found
                            else f"blocked_{first.blocked_by}")
@@ -751,7 +786,8 @@ def scrape(args) -> int:
                 outcome = _fetch_one_page(session, args, pool, page_num, url)
                 outcomes.append(outcome)
                 if not outcome.ok:
-                    stop_reason = ("page_load_timeout" if outcome.load_failed
+                    stop_reason = ("browser_closed" if outcome.browser_closed
+                                   else "page_load_timeout" if outcome.load_failed
                                    else "needs_signin" if outcome.needs_signin
                                    else "not_found" if outcome.not_found
                                    else f"blocked_{outcome.blocked_by}")
@@ -774,6 +810,14 @@ def scrape(args) -> int:
                            (_next_page_href(session)
                             or page_url(session.driver.current_url, page_num + 1)))
                     time.sleep(args.delay)
+    except WebDriverException as e:
+        # Between pages (reading the next link): the pages already read are
+        # kept and the run is partial, not a crash.
+        if not page_flow.browser_gone(e):
+            raise
+        logger.error("The browser closed between pages (%s) — stopping "
+                     "here; rows from earlier pages are kept.", type(e).__name__)
+        stop_reason = "browser_closed"
     finally:
         if session is not None:
             session.close()

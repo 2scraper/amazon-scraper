@@ -323,6 +323,33 @@ def proxy_failure(exc) -> str:
     return ""
 
 
+# What each driver raises once the browser behind it is gone. Measured
+# 2026-11-27 by killing a local Chromium under each driver. Over CDP,
+# Playwright still reports page.is_closed() False and browser.is_connected()
+# True afterwards, so the exception is the only reliable sign. A page that is
+# merely navigating raises something else ("page is navigating", "Execution
+# context was destroyed") and must stay a quiet retry.
+BROWSER_GONE_TYPES = ("TargetClosedError", "InvalidSessionIdException")
+BROWSER_GONE_MARKERS = (
+    "Target page, context or browser has been closed",        # Playwright
+    "Session closed. Most likely the page has been closed",   # pyppeteer
+    "invalid session id",                                     # Selenium
+)
+
+
+def browser_gone(exc) -> bool:
+    """True when `exc` means the browser itself is gone, not a busy page.
+
+    A transport failure: the page that was being read is a failed page, the
+    rows gathered before it are kept, and no retry on the same browser can
+    help.
+    """
+    if type(exc).__name__ in BROWSER_GONE_TYPES:
+        return True
+    text = str(exc)
+    return any(marker in text for marker in BROWSER_GONE_MARKERS)
+
+
 # How many paid captcha solves one page may buy, across EVERY attempt at it:
 # transport retries, throttle reloads and rotations to another exit alike.
 # Before this existed the solve sat inside the per-exit loop with nothing
